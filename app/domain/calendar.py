@@ -5,6 +5,23 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
+def next_month_day(today: date, day_num: int) -> date:
+    """Ближайший день месяца, включая сегодня. 31-е в коротком месяце сдвигается на последний день."""
+    if not 1 <= day_num <= 31:
+        raise ValueError("день месяца от 1 до 31")
+    year, month = today.year, today.month
+    for _ in range(14):
+        last = (date(year + (month == 12), 1 if month == 12 else month + 1, 1) - timedelta(days=1)).day
+        candidate = date(year, month, min(day_num, last))
+        if candidate >= today:
+            return candidate
+        month += 1
+        if month == 13:
+            month = 1
+            year += 1
+    raise RuntimeError("день ежемесячного платежа не найден")
+
+
 def shift_days(doc_date: date, days: int) -> date:
     if days < 0:
         raise ValueError("срок оплаты не может быть отрицательным")

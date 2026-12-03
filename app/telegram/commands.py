@@ -1,14 +1,17 @@
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from aiogram import Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import FSInputFile, Message
 
 import config
-from app.domain.calendar import as_timezone, today_in
-from app.domain.models import ST_DUP
+from app.domain.calendar import as_timezone, next_month_day, today_in
+from app.domain.models import DOC_OTHER, ST_DUP, ST_PAY, Document, Extracted, Plan
+from app.domain.money import format_money, parse_money
 from app.domain.reports import build_report, filter_plans
+from app.domain.suppliers import match_supplier
 from app.storage.errors import DirectoryUnavailable
 from app.telegram.access import is_manager, is_staff
 from app.telegram.render import esc, plan_lines
@@ -16,10 +19,11 @@ from app.telegram.render import esc, plan_lines
 router = Router(name="dn-commands")
 
 HELP = (
-    "<b>DNBot</b> принимает накладные и счета из рабочего чата и собирает план платежей.\n"
+    "<b>DNBot</b> ставит суммы накладных на день оплаты по отсрочке поставщика "
+    "и принимает постоянные месячные траты.\n"
     "Бот не подключается к банку и не отправляет деньги.\n\n"
-    "Сотрудник отправляет PDF, JPG, JPEG или PNG в рабочий чат.\n"
-    "Руководитель решает спорные документы и ведёт справочник юридических лиц.\n\n"
+    "Накладную или счёт пришлите файлом PDF, JPG, JPEG или PNG.\n"
+    "Постоянный платёж, например интернет: <code>/monthly 3500 5 Москомнет</code>\n\n"
     "/today — платежи на сегодня\n"
     "/tomorrow — на завтра\n"
     "/week — на 7 дней\n"
@@ -27,7 +31,8 @@ HELP = (
     "/overdue — просроченные\n"
     "/report — сводка\n"
     "/check — документы на проверке\n"
-    "/companies — юридические лица\n"
+    "/companies — поставщики и отсрочки\n"
+    "/monthly — постоянный платёж: сумма, день месяца, название\n"
     "/chatid — ID этого чата\n"
     "/backup — копия локальной базы\n"
     "/help — эта справка"
@@ -116,6 +121,93 @@ async def month(message: Message, ledger) -> None:
 @router.message(Command("overdue"))
 async def overdue(message: Message, ledger) -> None:
     await _plans_for(message, ledger, today_in(config.TIMEZONE), None)
+
+
+def _monthly_parts(raw: str) -> tuple[str, int, str] | None:
+    parts = (raw or "").split()
+    if len(parts) < 2:
+        return None
+    amount = parse_money(parts[0])
+    if amount is None:
+        return None
+    if parts[1].isdigit() and 1 <= int(parts[1]) <= 31 and len(parts) >= 3:
+        return str(amount), int(parts[1]), " ".join(parts[2:]).strip()
+    return str(amount), 0, " ".join(parts[1:]).strip()
+
+
+@router.message(Command("monthly"))
+async def monthly(message: Message, command: CommandObject, ledger) -> None:
+    if not message.from_user or not is_manager(message.from_user.id):
+        await message.answer("Постоянные траты добавляет руководитель.")
+        return
+    parsed = _monthly_parts(command.args or "")
+    if parsed is None:
+        await message.answer("Формат: <code>/monthly 3500 5 Москомнет</code>")
+        return
+    amount_text, day_num, title = parsed
+    if not title:
+        await message.answer("Нужно название: <code>/monthly 3500 5 Москомнет</code>")
+        return
+    try:
+        suppliers = await ledger.suppliers()
+    except DirectoryUnavailable as exc:
+        await message.answer(f"Справочник поставщиков сейчас недоступен.\n{esc(exc)}")
+        return
+    supplier = match_supplier(suppliers, title)
+    if day_num == 0:
+        day_num = supplier.fixed_day if supplier and supplier.fixed_day else 0
+    if not day_num:
+        await message.answer("У этого платежа нет числа. Напишите его: <code>/monthly 3500 5 Москомнет</code>")
+        return
+    pay_date = next_month_day(today_in(config.TIMEZONE), day_num)
+    name = supplier.name if supplier else title
+    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    document_id = await ledger.allocate_id()
+    document = Document(
+        id=document_id,
+        received_at=now,
+        employee_name=_actor(message),
+        user_id=message.from_user.id,
+        chat_id=message.chat.id,
+        message_id=message.message_id,
+        file_name="ежемесячный платёж",
+        file_hash=f"monthly-{message.chat.id}-{message.message_id}",
+        local_path="",
+        drive_url=None,
+        extracted=Extracted(
+            doc_type=DOC_OTHER,
+            supplier_name=name,
+            number=f"месяц-{pay_date.strftime('%m.%Y')}",
+            doc_date=pay_date,
+            amount=parse_money(amount_text),
+            currency="RUB",
+        ),
+        company_id=supplier.id if supplier else None,
+        company_name=name,
+        pay_date=pay_date,
+        status=ST_PAY,
+        review_reason=None,
+        comment="Постоянный месячный платёж",
+        sheet_synced=False,
+    )
+    plan = Plan(
+        document_id=document_id,
+        pay_date=pay_date,
+        company_name=name,
+        supplier_name=name,
+        doc_type="Ежемесячный платёж",
+        number=document.extracted.number or "",
+        amount=document.extracted.amount,
+        currency="RUB",
+        status=ST_PAY,
+        comment=document.comment,
+    )
+    await ledger.save_document(document)
+    await ledger.save_plan(plan)
+    await ledger.add_journal(_actor(message), "ежемесячный платёж", name, f"{format_money(plan.amount)} на {pay_date.strftime('%d.%m.%Y')}")
+    await message.answer(
+        f"{esc(name)}: {esc(format_money(plan.amount))} ₽ поставлено на {pay_date.strftime('%d.%m.%Y')}."
+    )
 
 
 @router.message(Command("companies"))
