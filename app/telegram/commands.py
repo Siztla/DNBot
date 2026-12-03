@@ -1,3 +1,4 @@
+import asyncio
 import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -7,6 +8,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import FSInputFile, Message
 
 import config
+from app.appscript import push_payment
 from app.domain.calendar import as_timezone, next_month_day, today_in
 from app.domain.models import DOC_OTHER, ST_DUP, ST_PAY, Document, Extracted, Plan
 from app.domain.money import format_money, parse_money
@@ -205,8 +207,12 @@ async def monthly(message: Message, command: CommandObject, ledger) -> None:
     await ledger.save_document(document)
     await ledger.save_plan(plan)
     await ledger.add_journal(_actor(message), "ежемесячный платёж", name, f"{format_money(plan.amount)} на {pay_date.strftime('%d.%m.%Y')}")
+    synced, note = await asyncio.to_thread(push_payment, pay_date, name, plan.amount)
+    if synced:
+        document.sheet_synced = True
+        await ledger.save_document(document)
     await message.answer(
-        f"{esc(name)}: {esc(format_money(plan.amount))} ₽ поставлено на {pay_date.strftime('%d.%m.%Y')}."
+        f"{esc(name)}: {esc(format_money(plan.amount))} ₽ поставлено на {pay_date.strftime('%d.%m.%Y')}.\n{esc(note)}"
     )
 
 

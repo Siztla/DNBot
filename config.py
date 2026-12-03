@@ -48,6 +48,11 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").strip().rs
 LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4.1-mini").strip()
 REPORT_HOUR = int(os.getenv("REPORT_HOUR", "9") or "9")
 TIMEZONE = os.getenv("TIMEZONE", "Europe/Moscow").strip() or "Europe/Moscow"
+SHEETS_WEBHOOK_URL = os.getenv("SHEETS_WEBHOOK_URL", "").strip() or (
+    "https://script.google.com/macros/s/"
+    "AKfycbx6WaKa25R_EySZAvuOZUx8EWn2kOrOle0Ew9mbn0fupvxlSRM2HeuNn0s1vRlMGnleGQ/exec"
+)
+SHEETS_WEBHOOK_SECRET = os.getenv("SHEETS_WEBHOOK_SECRET", "").strip()
 
 
 def masked_token() -> str:

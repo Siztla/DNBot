@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime
 
+from app.appscript import push_payment
 from app.domain.calendar import as_timezone, nearest_payment_day, shift_days
 from app.domain.inn import is_valid_inn, is_valid_kpp
 from app.domain.models import ST_PAID, ST_PAY, ST_REJECT, Company, Document, Plan
@@ -31,7 +33,19 @@ async def confirm_document(ledger, document_id: int, actor: str, timezone: str) 
     await ledger.save_plan(_plan(document))
     await ledger.close_review(document.id)
     await ledger.add_journal(actor, "подтверждение", f"документ {document.id}", document.pay_date.isoformat())
-    return f"Документ #{document.id} включён в план на {document.pay_date.strftime('%d.%m.%Y')}."
+    text = f"Документ #{document.id} включён в план на {document.pay_date.strftime('%d.%m.%Y')}."
+    if document.sheet_synced:
+        return text
+    synced, note = await asyncio.to_thread(
+        push_payment,
+        document.pay_date,
+        document.company_name or document.extracted.supplier_name or "",
+        document.extracted.amount,
+    )
+    if synced:
+        document.sheet_synced = True
+        await ledger.save_document(document)
+    return f"{text}\n{note}"
 
 
 async def assign_company(ledger, document_id: int, company_id: int, actor: str, timezone: str) -> str:

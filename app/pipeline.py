@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from datetime import date, datetime
 
+from app.appscript import push_payment
 from app.ai.heuristic import extract_heuristic
 from app.ai.llm import try_llm
 from app.domain.calendar import shift_days
@@ -126,11 +128,21 @@ class Pipeline:
             plan = _plan(document)
             await self._persist(document, plan, review=False, actor="DNBot", action="в план")
             when = pay_date.strftime("%d.%m.%Y") if pay_date else "дата не рассчитана"
+            sheet_note = ""
+            if pay_date is not None:
+                synced, sheet_note = await asyncio.to_thread(
+                    push_payment, pay_date, supplier.name, document.extracted.amount
+                )
+                if synced:
+                    document.sheet_synced = True
+                    await self.ledger.save_document(document)
             text = (
                 f"Документ #{document.id} добавлен в план. "
                 f"{supplier.name}, {format_money(document.extracted.amount)}, "
                 f"отсрочка {supplier.terms or 'не указана'}, оплата {when}."
             )
+            if sheet_note:
+                text = f"{text}\n{sheet_note}"
             return Outcome(document, False, text, "")
 
         document.review_reason = reason

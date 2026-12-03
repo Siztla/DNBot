@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai.heuristic import extract_heuristic
 from app.ai.llm import from_payload
+from app.appscript import row_key
 from app.domain.calendar import nearest_payment_day, next_month_day, shift_days
 from app.domain.companies import match_company
 from app.domain.grounding import apply_threshold, ground
@@ -95,6 +96,9 @@ class DomainTests(unittest.TestCase):
     def test_calendar(self):
         self.assertEqual(shift_days(date(2026, 11, 12), 10), date(2026, 11, 22))
         self.assertEqual(next_month_day(date(2026, 12, 3), 5), date(2026, 12, 5))
+        self.assertEqual(row_key("ООО Метро"), "metro")
+        self.assertEqual(row_key("ИП Восканян Р.С."), "voskanyan")
+        self.assertIsNone(row_key("АО Айко лицензия"))
         self.assertEqual(next_month_day(date(2026, 12, 6), 5), date(2027, 1, 5))
         self.assertEqual(nearest_payment_day(date(2026, 11, 25), {1, 4}), date(2026, 11, 26))
         self.assertEqual(nearest_payment_day(date(2026, 11, 26), {4}), date(2026, 11, 26))
