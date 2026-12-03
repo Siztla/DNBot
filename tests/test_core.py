@@ -212,6 +212,23 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(loaded.extracted.amount, outcome.document.extracted.amount)
             self.assertEqual(loaded.pay_date, outcome.document.pay_date)
 
+    async def test_company_directory_lives_in_sqlite(self):
+        from app.actions import add_company
+        from app.storage.service import ServiceLedger
+        from app.storage.sqlite_store import SqliteStore
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SqliteStore(str(root / "bot.sqlite"), "Europe/Moscow")
+            service = ServiceLedger(store, None)
+            await add_company(service, None, PAYER.name, PAYER.inn, PAYER.kpp, PAYER.payment_days, "тест", "Europe/Moscow")
+            incoming, body = _incoming(root, "schet.txt", BILL, 2, datetime(2026, 11, 25, 9, 0))
+            outcome = await Pipeline(service, "Europe/Moscow").handle(incoming, body)
+            plans = await service.list_plans()
+        self.assertEqual(outcome.document.status, ST_PAY)
+        self.assertEqual(outcome.document.company_name, PAYER.name)
+        self.assertEqual(len(plans), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

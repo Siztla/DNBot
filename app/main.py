@@ -40,9 +40,9 @@ def build_ledger() -> tuple[ServiceLedger, GoogleBooks | None]:
         except Exception:
             logger.exception("Не удалось подготовить листы Google Таблицы")
     else:
-        logger.warning("Google Sheets не настроен: автоопределение юрлиц выключено, документы уйдут на проверку")
+        logger.info("Справочник и план хранятся в базе бота, Google не используется")
     if not config.drive_configured():
-        logger.warning("Google Drive не настроен: оригиналы останутся в %s", config.INBOX_DIR)
+        logger.info("Оригиналы документов хранятся в %s", config.INBOX_DIR)
     if not config.LLM_API_KEY:
         logger.info("ИИ-ключ не задан: реквизиты читает консервативный разбор, поля без подписи остаются пустыми")
     return ServiceLedger(store, books), books

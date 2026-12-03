@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.domain.models import Document, Plan
+from app.domain.models import Company, Document, Plan
 from app.storage.serialize import dump_document, dump_plan, load_document, load_plan
 
 
@@ -34,6 +34,16 @@ class SqliteStore:
                     reason TEXT NOT NULL,
                     summary TEXT NOT NULL,
                     open INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS companies (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    inn TEXT NOT NULL UNIQUE,
+                    kpp TEXT NOT NULL DEFAULT '',
+                    payment_days INTEGER NOT NULL,
+                    active INTEGER NOT NULL,
+                    added_at TEXT NOT NULL,
+                    confirmed_by TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS journal (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,6 +132,51 @@ class SqliteStore:
                 "SELECT document_id, reason, summary FROM reviews WHERE open = 1 ORDER BY document_id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def list_companies(self) -> list[Company]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, inn, kpp, payment_days, active, added_at, confirmed_by FROM companies ORDER BY id"
+            ).fetchall()
+        return [
+            Company(
+                id=row["id"],
+                name=row["name"],
+                inn=row["inn"],
+                kpp=row["kpp"],
+                payment_days=row["payment_days"],
+                active=bool(row["active"]),
+                added_at=row["added_at"],
+                confirmed_by=row["confirmed_by"],
+            )
+            for row in rows
+        ]
+
+    def add_company(self, company: Company) -> Company:
+        with self._connect() as conn:
+            existing = conn.execute("SELECT id FROM companies WHERE inn = ?", (company.inn,)).fetchone()
+            if existing:
+                raise ValueError("юрлицо с таким ИНН уже есть")
+            if not company.id:
+                row = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM companies").fetchone()
+                company.id = int(row["next_id"])
+            conn.execute(
+                """
+                INSERT INTO companies (id, name, inn, kpp, payment_days, active, added_at, confirmed_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    company.id,
+                    company.name,
+                    company.inn,
+                    company.kpp,
+                    company.payment_days,
+                    1 if company.active else 0,
+                    company.added_at,
+                    company.confirmed_by,
+                ),
+            )
+        return company
 
     def add_journal(self, actor: str, action: str, obj: str, details: str) -> None:
         moment = datetime.now(ZoneInfo(self.timezone)).strftime("%d.%m.%Y %H:%M")

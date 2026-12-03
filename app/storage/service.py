@@ -34,7 +34,7 @@ class ServiceLedger:
 
     async def companies(self) -> list[Company]:
         if self.google is None:
-            raise DirectoryUnavailable("Google Sheets не настроен")
+            return await self._call(self.store.list_companies)
         try:
             return await self._call(self.google.list_companies)
         except Exception as exc:
@@ -51,7 +51,7 @@ class ServiceLedger:
 
     async def add_company(self, company: Company) -> Company:
         if self.google is None:
-            raise DirectoryUnavailable("Добавить юрлицо нельзя: Google Sheets не настроен")
+            return await self._call(self.store.add_company, company)
         return await self._call(self.google.add_company, company)
 
     async def save_document(self, document: Document, remote: bool = True) -> None:
@@ -67,7 +67,7 @@ class ServiceLedger:
 
     async def list_plans(self) -> list[Plan]:
         if self.google is None:
-            raise DirectoryUnavailable("Google Sheets не настроен")
+            return await self._call(self.store.list_plans)
         try:
             return await self._call(self.google.list_plans)
         except Exception as exc:
@@ -85,7 +85,7 @@ class ServiceLedger:
 
     async def open_reviews(self) -> list[dict]:
         if self.google is None:
-            raise DirectoryUnavailable("Google Sheets не настроен")
+            return await self._call(self.store.open_reviews)
         try:
             return await self._call(self.google.open_reviews)
         except Exception as exc:

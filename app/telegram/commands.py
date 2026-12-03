@@ -130,7 +130,7 @@ async def companies(message: Message, ledger) -> None:
         return
     active = [item for item in items if item.active]
     if not active:
-        await message.answer("В базе нет активных юридических лиц. Добавьте их в лист «Юридические лица» или через проверку документа.")
+        await message.answer("В базе нет активных юридических лиц. Добавьте компанию кнопкой, когда документ придёт на проверку.")
         return
     lines = [
         f"{esc(item.name)}\nИНН {esc(item.inn)}, КПП {esc(item.kpp) or '—'}, срок {item.payment_days} дн."
