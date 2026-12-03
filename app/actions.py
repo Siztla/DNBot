@@ -14,8 +14,6 @@ async def confirm_document(ledger, document_id: int, actor: str, timezone: str) 
     document = await ledger.by_id(document_id)
     if document is None:
         return "Документ не найден."
-    if not document.company_id or not document.company_name:
-        return "Сначала выберите юридическое лицо из базы. Само назначать его нельзя."
     if document.pay_date is None:
         settings = await ledger.settings()
         company = next((item for item in await ledger.companies() if item.id == document.company_id), None)

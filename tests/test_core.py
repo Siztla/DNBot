@@ -13,12 +13,13 @@ from app.domain.calendar import nearest_payment_day, shift_days
 from app.domain.companies import match_company
 from app.domain.grounding import apply_threshold, ground
 from app.domain.inn import is_valid_inn
-from app.domain.models import ST_DUP, ST_PAY, ST_REVIEW, Company, Extracted, Incoming
+from app.domain.models import ST_DUP, ST_PAY, ST_REVIEW, Company, Extracted, Incoming, Supplier
 from app.domain.reports import build_report, filter_plans
 from app.pipeline import Pipeline
 from app.storage.memory import MemoryLedger
 
 PAYER = Company(1, "ООО «ПокерСпот»", "7736050003", "773601001", 10, True, "01.01.2026", "тест")
+SUPPLIER = Supplier(1, "ООО «Поставка»", "продукты", "Кухня", "10 дней", "days", 10, None, None, True)
 BILL = """Счёт на оплату № 45 от 12.11.2026
 Поставщик: ООО «Поставка»
 ИНН 7707083893 КПП 770701001
@@ -102,7 +103,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(line for line in DELIVERY.splitlines() if "Оплатить до" not in line)
         with tempfile.TemporaryDirectory() as folder:
             incoming, body = _incoming(Path(folder), "nakladnaya.txt", text, 1, datetime(2026, 11, 12, 12, 0))
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
         self.assertEqual(outcome.document.status, ST_PAY)
         self.assertEqual(outcome.document.pay_date, date(2026, 11, 22))
@@ -112,36 +113,37 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_due_conflict_goes_to_manager(self):
         with tempfile.TemporaryDirectory() as folder:
             incoming, body = _incoming(Path(folder), "nakladnaya.txt", DELIVERY, 1, datetime(2026, 11, 12, 12, 0))
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
         self.assertEqual(outcome.document.status, ST_REVIEW)
         self.assertEqual(outcome.document.review_reason, "due_conflict")
         self.assertEqual(ledger.plans, [])
         self.assertTrue(outcome.notify_manager)
 
-    async def test_bill_uses_nearest_payment_day(self):
+    async def test_bill_uses_supplier_deferral(self):
+        text = "\n".join(line for line in BILL.splitlines() if "Оплатить до" not in line)
         with tempfile.TemporaryDirectory() as folder:
-            incoming, body = _incoming(Path(folder), "schet.txt", BILL, 2, datetime(2026, 11, 25, 9, 0))
-            ledger = MemoryLedger([PAYER])
+            incoming, body = _incoming(Path(folder), "schet.txt", text, 2, datetime(2026, 11, 25, 9, 0))
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
         self.assertEqual(outcome.document.status, ST_PAY)
-        self.assertEqual(outcome.document.pay_date, date(2026, 11, 26))
+        self.assertEqual(outcome.document.pay_date, date(2026, 11, 22))
 
-    async def test_unknown_company_is_not_guessed(self):
-        text = BILL.replace("7736050003", "5024002119")
+    async def test_unknown_supplier_is_not_guessed(self):
+        text = BILL.replace("ООО «Поставка»", "ООО «Неизвестный»")
         with tempfile.TemporaryDirectory() as folder:
             incoming, body = _incoming(Path(folder), "schet.txt", text, 3, datetime(2026, 11, 25, 9, 0))
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
-        self.assertEqual(outcome.document.review_reason, "not_found")
-        self.assertIsNone(outcome.document.company_id)
-        self.assertIn("Добавить новое юридическое лицо?", outcome.manager_text)
+        self.assertEqual(outcome.document.review_reason, "supplier_not_found")
+        self.assertIsNone(outcome.document.pay_date)
+        self.assertNotIn("Добавить новое юридическое лицо?", outcome.manager_text)
         self.assertEqual(ledger.plans, [])
 
     async def test_directory_down_does_not_offer_a_new_company(self):
         with tempfile.TemporaryDirectory() as folder:
             incoming, body = _incoming(Path(folder), "schet.txt", BILL, 4, datetime(2026, 11, 25, 9, 0))
-            ledger = MemoryLedger([PAYER], available=False)
+            ledger = MemoryLedger([PAYER], available=False, suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
         self.assertEqual(outcome.document.review_reason, "directory_unavailable")
         self.assertNotIn("Добавить новое юридическое лицо?", outcome.manager_text)
@@ -151,10 +153,11 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             first, first_text = _incoming(root, "one.txt", delivery, 1, datetime(2026, 11, 12, 12, 0))
-            second, second_text = _incoming(root, "two.txt", BILL, 2, datetime(2026, 11, 25, 9, 0))
+            bill_text = "\n".join(line for line in BILL.splitlines() if "Оплатить до" not in line)
+            second, second_text = _incoming(root, "two.txt", bill_text, 2, datetime(2026, 11, 25, 9, 0))
             again, again_text = _incoming(root, "one-copy.txt", delivery, 3, datetime(2026, 11, 12, 13, 0))
             again.local_path = first.local_path
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             pipeline = Pipeline(ledger, "Europe/Moscow")
             await pipeline.handle(first, first_text)
             bill = await pipeline.handle(second, second_text)
@@ -167,7 +170,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(line for line in DELIVERY.splitlines() if "Оплатить до" not in line)
         with tempfile.TemporaryDirectory() as folder:
             incoming, body = _incoming(Path(folder), "nakladnaya.txt", text, 1, datetime(2026, 11, 12, 12, 0))
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             pipeline = Pipeline(ledger, "Europe/Moscow")
             await pipeline.handle(incoming, body)
             second = await pipeline.handle(incoming, body)
@@ -198,7 +201,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             incoming, body = _incoming(root, "nakladnaya.txt", DELIVERY, 9, datetime(2026, 11, 12, 12, 0))
-            ledger = MemoryLedger([PAYER])
+            ledger = MemoryLedger([PAYER], suppliers=[SUPPLIER])
             outcome = await Pipeline(ledger, "Europe/Moscow").handle(incoming, body)
             self.assertEqual(outcome.document.review_reason, "due_conflict")
             text = await confirm_document(ledger, outcome.document.id, "тест", "Europe/Moscow")
@@ -211,6 +214,27 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             loaded = await service.by_id(outcome.document.id)
             self.assertEqual(loaded.extracted.amount, outcome.document.extracted.amount)
             self.assertEqual(loaded.pay_date, outcome.document.pay_date)
+
+    async def test_calendar_supplier_deferral_is_applied(self):
+        from app.domain.suppliers import parse_deferral
+        from app.storage.service import ServiceLedger
+        from app.storage.sqlite_store import SqliteStore
+
+        self.assertEqual(parse_deferral("14 дней/70 тыс."), ("days", 14, 70000, None))
+        self.assertEqual(parse_deferral("предоплата"), ("days", 0, None, None))
+        self.assertEqual(parse_deferral("5 числа текущего месяца")[0], "fixed_day")
+        text = "\n".join(
+            line for line in BILL.replace("ООО «Поставка»", "ООО «Метро»").splitlines() if "Оплатить до" not in line
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = SqliteStore(str(root / "bot.sqlite"), "Europe/Moscow")
+            service = ServiceLedger(store, None)
+            incoming, body = _incoming(root, "schet.txt", text, 2, datetime(2026, 11, 25, 9, 0))
+            outcome = await Pipeline(service, "Europe/Moscow").handle(incoming, body)
+        self.assertEqual(outcome.document.status, ST_PAY)
+        self.assertEqual(outcome.document.company_name, "ООО Метро")
+        self.assertEqual(outcome.document.pay_date, date(2026, 11, 26))
 
     async def test_company_directory_lives_in_sqlite(self):
         from app.actions import add_company
@@ -225,9 +249,8 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             incoming, body = _incoming(root, "schet.txt", BILL, 2, datetime(2026, 11, 25, 9, 0))
             outcome = await Pipeline(service, "Europe/Moscow").handle(incoming, body)
             plans = await service.list_plans()
-        self.assertEqual(outcome.document.status, ST_PAY)
-        self.assertEqual(outcome.document.company_name, PAYER.name)
-        self.assertEqual(len(plans), 1)
+        self.assertEqual(outcome.document.review_reason, "supplier_not_found")
+        self.assertEqual(plans, [])
 
 
 if __name__ == "__main__":

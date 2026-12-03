@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from app.domain.models import BotSettings, Company, Document, Plan
+from app.domain.models import BotSettings, Company, Document, Plan, Supplier
 from app.storage.errors import DirectoryUnavailable
 
 
 class MemoryLedger:
     """Память для тестов и запасной учёт, когда таблица ещё не подключена."""
 
-    def __init__(self, companies: list[Company] | None = None, available: bool = True) -> None:
+    def __init__(
+        self,
+        companies: list[Company] | None = None,
+        available: bool = True,
+        suppliers: list[Supplier] | None = None,
+    ) -> None:
         self._companies = list(companies or [])
+        self._suppliers = list(suppliers or [])
         self.available = available
         self.documents: list[Document] = []
         self.plans: list[Plan] = []
@@ -31,8 +37,13 @@ class MemoryLedger:
 
     async def companies(self) -> list[Company]:
         if not self.available:
-            raise DirectoryUnavailable("Google Sheets не настроен")
+            raise DirectoryUnavailable("справочник недоступен")
         return list(self._companies)
+
+    async def suppliers(self) -> list[Supplier]:
+        if not self.available:
+            raise DirectoryUnavailable("справочник недоступен")
+        return list(self._suppliers)
 
     async def settings(self) -> BotSettings:
         return self.bot_settings

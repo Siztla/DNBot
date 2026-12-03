@@ -126,7 +126,7 @@ async def main() -> int:
                 BotCommand(command="overdue", description="Просроченные"),
                 BotCommand(command="report", description="Сводка"),
                 BotCommand(command="check", description="Документы на проверке"),
-                BotCommand(command="companies", description="Юридические лица"),
+                BotCommand(command="companies", description="Поставщики и отсрочки"),
                 BotCommand(command="help", description="Помощь"),
             ]
         )

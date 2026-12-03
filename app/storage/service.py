@@ -5,7 +5,7 @@ import logging
 
 from typing import Any
 
-from app.domain.models import BotSettings, Company, Document, Plan
+from app.domain.models import BotSettings, Company, Document, Plan, Supplier
 from app.storage.errors import DirectoryUnavailable
 from app.storage.sqlite_store import SqliteStore
 
@@ -31,6 +31,9 @@ class ServiceLedger:
 
     async def allocate_id(self) -> int:
         return await self._call(self.store.allocate_id)
+
+    async def suppliers(self) -> list[Supplier]:
+        return await self._call(self.store.list_suppliers)
 
     async def companies(self) -> list[Company]:
         if self.google is None:

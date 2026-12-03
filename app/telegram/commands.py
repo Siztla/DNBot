@@ -124,19 +124,19 @@ async def companies(message: Message, ledger) -> None:
         await message.answer("Справочник доступен руководителю.")
         return
     try:
-        items = await ledger.companies()
+        suppliers = await ledger.suppliers()
     except DirectoryUnavailable as exc:
-        await message.answer(f"Справочник читается только из Google Таблицы. Сейчас она недоступна.\n{esc(exc)}")
+        await message.answer(f"Справочник поставщиков сейчас недоступен.\n{esc(exc)}")
         return
-    active = [item for item in items if item.active]
-    if not active:
-        await message.answer("В базе нет активных юридических лиц. Добавьте компанию кнопкой, когда документ придёт на проверку.")
+    if not suppliers:
+        await message.answer("В базе нет поставщиков, отсрочку посчитать не из чего.")
         return
-    lines = [
-        f"{esc(item.name)}\nИНН {esc(item.inn)}, КПП {esc(item.kpp) or '—'}, срок {item.payment_days} дн."
-        for item in active
-    ]
-    await message.answer("\n\n".join(lines)[:4000])
+    lines = ["Поставщики и отсрочка из платёжного календаря:"]
+    for item in suppliers:
+        terms = item.terms or "отсрочка не указана"
+        limit = f", лимит {item.limit_rub}" if item.limit_rub else ""
+        lines.append(f"{esc(item.name)} — {esc(item.section)}. {esc(terms)}{limit}")
+    await message.answer("\n".join(lines)[:4000])
 
 
 @router.message(Command("check"))

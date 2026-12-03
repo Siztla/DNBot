@@ -5,7 +5,8 @@ import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.domain.models import Company, Document, Plan
+from app.domain.models import Company, Document, Plan, Supplier
+from app.domain.suppliers import seed_suppliers
 from app.storage.serialize import dump_document, dump_plan, load_document, load_plan
 
 
@@ -35,6 +36,18 @@ class SqliteStore:
                     summary TEXT NOT NULL,
                     open INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS suppliers (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    product TEXT NOT NULL DEFAULT '',
+                    section TEXT NOT NULL DEFAULT '',
+                    terms TEXT NOT NULL DEFAULT '',
+                    schedule TEXT NOT NULL,
+                    days INTEGER,
+                    limit_rub INTEGER,
+                    fixed_day INTEGER,
+                    active INTEGER NOT NULL DEFAULT 1
+                );
                 CREATE TABLE IF NOT EXISTS companies (
                     id INTEGER PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -55,6 +68,7 @@ class SqliteStore:
                 );
                 """
             )
+            self._seed_suppliers(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path)
@@ -132,6 +146,54 @@ class SqliteStore:
                 "SELECT document_id, reason, summary FROM reviews WHERE open = 1 ORDER BY document_id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def _seed_suppliers(self, conn: sqlite3.Connection) -> None:
+        row = conn.execute("SELECT COUNT(*) AS c FROM suppliers").fetchone()
+        if row["c"]:
+            return
+        for supplier in seed_suppliers():
+            conn.execute(
+                """
+                INSERT INTO suppliers
+                    (id, name, product, section, terms, schedule, days, limit_rub, fixed_day, active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                (
+                    supplier.id,
+                    supplier.name,
+                    supplier.product,
+                    supplier.section,
+                    supplier.terms,
+                    supplier.schedule,
+                    supplier.days,
+                    supplier.limit_rub,
+                    supplier.fixed_day,
+                ),
+            )
+
+    def list_suppliers(self) -> list[Supplier]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, product, section, terms, schedule, days, limit_rub, fixed_day, active
+                FROM suppliers ORDER BY id
+                """
+            ).fetchall()
+        return [
+            Supplier(
+                id=row["id"],
+                name=row["name"],
+                product=row["product"],
+                section=row["section"],
+                terms=row["terms"],
+                schedule=row["schedule"],
+                days=row["days"],
+                limit_rub=row["limit_rub"],
+                fixed_day=row["fixed_day"],
+                active=bool(row["active"]),
+            )
+            for row in rows
+        ]
 
     def list_companies(self) -> list[Company]:
         with self._connect() as conn:

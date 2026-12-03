@@ -24,6 +24,20 @@ CRITICAL_FIELDS = ("doc_type", "supplier_inn", "payer_inn", "amount", "number", 
 
 
 @dataclass
+class Supplier:
+    id: int
+    name: str
+    product: str
+    section: str
+    terms: str
+    schedule: str
+    days: int | None
+    limit_rub: int | None
+    fixed_day: int | None
+    active: bool = True
+
+
+@dataclass
 class Company:
     id: int
     name: str

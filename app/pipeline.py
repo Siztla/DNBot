@@ -6,8 +6,8 @@ from datetime import date, datetime
 
 from app.ai.heuristic import extract_heuristic
 from app.ai.llm import try_llm
-from app.domain.calendar import as_timezone, nearest_payment_day, shift_days
-from app.domain.companies import match_company
+from app.domain.calendar import shift_days
+from app.domain.suppliers import match_supplier
 from app.domain.duplicates import same_payment
 from app.domain.grounding import apply_threshold, ground
 from app.domain.models import (
@@ -17,7 +17,6 @@ from app.domain.models import (
     ST_PAY,
     ST_REVIEW,
     ST_SYNC,
-    Company,
     Document,
     Extracted,
     Incoming,
@@ -41,10 +40,14 @@ REASONS = {
     "no_number": "номер документа не распознан",
     "no_date": "дата документа не распознана",
     "no_supplier_inn": "ИНН поставщика не распознан",
+    "no_supplier": "поставщик не распознан, отсрочку посчитать нельзя",
+    "supplier_not_found": "поставщика нет в платёжном календаре, отсрочка неизвестна",
+    "supplier_no_terms": "у поставщика в календаре не указана отсрочка",
+    "supplier_schedule": "у поставщика постоянный платёж, не отсрочка в днях",
     "type_unknown": "тип документа не распознан",
     "type_manual": "этот тип не ставится в план без решения руководителя",
-    "due_conflict": "срок в документе отличается от срока юридического лица",
-    "directory_unavailable": "справочник юридических лиц недоступен",
+    "due_conflict": "срок в документе отличается от отсрочки поставщика",
+    "directory_unavailable": "справочник поставщиков недоступен",
     "duplicate": "возможный дубликат, второй платёж не создан",
 }
 
@@ -95,10 +98,10 @@ class Pipeline:
         )
 
         try:
-            companies = await self.ledger.companies()
+            suppliers = await self.ledger.suppliers()
             directory_ok = True
         except DirectoryUnavailable:
-            companies = []
+            suppliers = []
             directory_ok = False
 
         duplicate = await self._duplicate(document, extracted)
@@ -113,27 +116,30 @@ class Pipeline:
             )
             return Outcome(document, True, text, _manager_card(document, duplicate))
 
-        reason, company, pay_date = self._decide(document, companies, directory_ok, settings.payment_weekdays, incoming.received_at)
-        if company and reason is None:
-            document.company_id = company.id
-            document.company_name = company.name
+        reason, supplier, pay_date = self._decide(document, suppliers, directory_ok)
+        if supplier and reason is None:
+            document.company_id = supplier.id
+            document.company_name = supplier.name
             document.pay_date = pay_date
+            document.comment = _join(document.comment, _deferral_note(supplier))
             document.status = ST_PAY
             plan = _plan(document)
             await self._persist(document, plan, review=False, actor="DNBot", action="в план")
             when = pay_date.strftime("%d.%m.%Y") if pay_date else "дата не рассчитана"
             text = (
                 f"Документ #{document.id} добавлен в план. "
-                f"{document.extracted.doc_type}, {company.name}, {format_money(document.extracted.amount)}, оплата {when}."
+                f"{supplier.name}, {format_money(document.extracted.amount)}, "
+                f"отсрочка {supplier.terms or 'не указана'}, оплата {when}."
             )
             return Outcome(document, False, text, "")
 
         document.review_reason = reason
         document.status = ST_REVIEW
-        if company and reason == "due_conflict":
-            document.company_id = company.id
-            document.company_name = company.name
+        if supplier and reason == "due_conflict":
+            document.company_id = supplier.id
+            document.company_name = supplier.name
             document.pay_date = pay_date
+            document.comment = _join(document.comment, _deferral_note(supplier))
         await self._persist(document, plan=None, review=True, actor=incoming.employee_name, action="на проверку")
         reason_text = REASONS.get(reason or "", reason or "нужна проверка")
         chat = f"Документ #{document.id} отправлен руководителю: {reason_text}."
@@ -161,11 +167,9 @@ class Pipeline:
     def _decide(
         self,
         document: Document,
-        companies: list[Company],
+        suppliers: list,
         directory_ok: bool,
-        weekdays: set[int],
-        received_at: datetime,
-    ) -> tuple[str | None, Company | None, date | None]:
+    ) -> tuple[str | None, object | None, date | None]:
         extracted = document.extracted
         if not directory_ok:
             return "directory_unavailable", None, None
@@ -177,19 +181,16 @@ class Pipeline:
             return "no_number", None, None
         if extracted.doc_date is None:
             return "no_date", None, None
-        if not extracted.supplier_inn:
-            return "no_supplier_inn", None, None
-        matched = match_company(companies, extracted.payer_inn, extracted.payer_name, extracted.payer_kpp)
-        if matched.reason or matched.company is None:
-            return matched.reason, None, None
-        company = matched.company
-        if extracted.doc_type == DOC_DELIVERY:
-            pay_date = shift_days(extracted.doc_date, company.payment_days)
-            if extracted.due_date and extracted.due_date != pay_date:
-                return "due_conflict", company, pay_date
-            return None, company, pay_date
-        pay_date = nearest_payment_day(as_timezone(received_at, self.timezone).date(), weekdays)
-        return None, company, pay_date
+        supplier = match_supplier(suppliers, extracted.supplier_name)
+        if supplier is None:
+            return "no_supplier" if not extracted.supplier_name else "supplier_not_found", None, None
+        if supplier.schedule != "days" or supplier.days is None:
+            reason = "supplier_schedule" if supplier.schedule in {"monthly", "fixed_day"} else "supplier_no_terms"
+            return reason, supplier, None
+        pay_date = shift_days(extracted.doc_date, supplier.days)
+        if extracted.due_date and extracted.due_date != pay_date:
+            return "due_conflict", supplier, pay_date
+        return None, supplier, pay_date
 
     async def _persist(self, document: Document, plan: Plan | None, review: bool, actor: str, action: str) -> None:
         try:
@@ -235,6 +236,15 @@ def _plan(document: Document) -> Plan:
     )
 
 
+def _deferral_note(supplier) -> str:
+    note = f"Отсрочка: {supplier.terms or 'не указана'}"
+    if supplier.limit_rub:
+        note += f", лимит {supplier.limit_rub}"
+    if supplier.fixed_day:
+        note += f", платёж {supplier.fixed_day} числа"
+    return note
+
+
 def _join(*parts: str) -> str:
     return "\n".join(part for part in parts if part)
 
@@ -268,13 +278,10 @@ def _manager_card(document: Document, duplicate: Document | None) -> str:
         lines.append(f"Уже учтён документ #{duplicate.id}, файл {duplicate.file_name}")
         if duplicate.drive_url:
             lines.append(f"Первый оригинал: {duplicate.drive_url}")
-    if document.review_reason == "not_found":
+    if document.review_reason == "supplier_not_found":
         lines.append(
-            "Обнаружено новое юридическое лицо.\n"
-            f"Название: {document.extracted.payer_name or 'не распознано'}.\n"
-            f"ИНН: {document.extracted.payer_inn or 'не распознан'}.\n\n"
-            "Организация отсутствует в базе.\n"
-            "Добавить новое юридическое лицо?"
+            "Поставщика нет в платёжном календаре, поэтому отсрочку бот не считает.\n"
+            f"Название: {document.extracted.supplier_name or 'не распознано'}."
         )
     return "\n".join(lines)
 
