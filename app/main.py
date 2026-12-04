@@ -18,7 +18,6 @@ from app.domain.models import ST_DUP
 from app.domain.reports import build_report
 from app.pipeline import Pipeline
 from app.storage.errors import DirectoryUnavailable
-from app.storage.google_api import GoogleBooks
 from app.storage.service import ServiceLedger
 from app.storage.sqlite_store import SqliteStore
 from app.telegram.callbacks import router as callback_router
@@ -29,10 +28,12 @@ from app.telegram.render import esc
 logger = logging.getLogger(__name__)
 
 
-def build_ledger() -> tuple[ServiceLedger, GoogleBooks | None]:
+def build_ledger() -> tuple[ServiceLedger, object | None]:
     store = SqliteStore(config.DB_PATH, config.TIMEZONE)
     books = None
     if config.sheets_configured():
+        from app.storage.google_api import GoogleBooks
+
         books = GoogleBooks(config.GOOGLE_SA_FILE, config.SHEET_ID, config.DRIVE_FOLDER_ID, config.TIMEZONE)
         try:
             books.ensure()
